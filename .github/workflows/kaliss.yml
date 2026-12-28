@@ -1,0 +1,121 @@
+name: Kaliss VPN
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: '30.0.16248370'
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: recursive
+        fetch-depth: 0
+
+    - uses: android-actions/setup-android@v4
+      with:
+        cmdline-tools-version: '14742923'
+        packages: 'platforms;android-37.1 build-tools;37.0.0 platform-tools'
+
+    - name: NDK
+      run: |
+        echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --channel=0 --install "ndk;$NDK_VERSION"
+        echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> $GITHUB_ENV
+
+    - name: libhevtun
+      run: |
+        bash compile-hevtun.sh
+        cp -r libs V2rayNG/app
+
+    - name: Version du moteur Xray
+      run: echo "CURRENT_TAG=$(git -C AndroidLibXrayLite describe --tags --exact-match)" >> $GITHUB_ENV
+
+    - uses: robinraju/release-downloader@v1.13
+      with:
+        repository: '2dust/AndroidLibXrayLite'
+        tag: ${{ env.CURRENT_TAG }}
+        fileName: 'libv2ray.aar'
+        out-file-path: V2rayNG/app/libs/
+
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '21'
+        cache: gradle
+
+    # L'ordre compte : le thème et le nom d'abord (kaliss.py), l'interface ensuite
+    # (kaliss_ui.py), la traduction française en dernier (kaliss_fr.py).
+    - name: Personnaliser
+      run: |
+        python3 kaliss.py
+        python3 kaliss_ui.py
+        python3 kaliss_fr.py
+
+    - name: Vérifier la traduction française
+      run: |
+        test -f V2rayNG/app/src/main/res/values-fr/strings.xml
+        grep -q '"fr"' V2rayNG/app/build.gradle.kts
+        echo "Traduction française en place."
+
+    - name: Compiler
+      working-directory: V2rayNG
+      run: |
+        echo "sdk.dir=$ANDROID_HOME" > local.properties
+        chmod +x gradlew
+        ./gradlew licensePlaystoreDebugReport -PNDK_VERSION="$NDK_VERSION"
+        ./gradlew assemblePlaystoreDebug -PNDK_VERSION="$NDK_VERSION"
+
+    - name: Préparer la publication
+      run: |
+        mkdir -p dist
+        cp V2rayNG/app/build/outputs/apk/playstore/debug/*.apk dist/
+        cd dist
+        sha256sum *.apk > SHA256SUMS.txt
+        ls -lh
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: KalissVPN
+        path: dist/*
+
+    - name: Publier la version
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: build-${{ github.run_number }}
+        name: Kaliss VPN · build ${{ github.run_number }}
+        draft: false
+        generate_release_notes: false
+        files: |
+          dist/*.apk
+          dist/SHA256SUMS.txt
+        body: |
+          ## Kaliss VPN
+
+          Client VPN basé sur [v2rayNG](https://github.com/2dust/v2rayNG), sous licence GPL-3.0.
+          Le code source de cette version est publié dans ce dépôt même : c'est ce qu'exige la licence.
+
+          ### Installation
+          1. Téléchargez l'APK correspondant à votre appareil (`arm64-v8a` pour la quasi-totalité des
+             téléphones récents, `armeabi-v7a` pour les anciens, `universal` en cas de doute).
+          2. Autorisez l'installation depuis cette source si Android le demande.
+          3. Ouvrez Kaliss VPN, importez un profil ou un abonnement, puis connectez-vous.
+
+          L'application est traduite en français. Elle s'affiche en français si votre téléphone est en
+          français, sinon vous pouvez imposer la langue : Réglages Android → Applications → Kaliss VPN
+          → Langue.
+
+          ### Vérifier le fichier
+          ```bash
+          sha256sum -c SHA256SUMS.txt
+          ```
+
+          > Cette compilation est signée avec la clé de développement Android. Elle s'installe
+          > normalement, mais elle n'est pas publiable sur le Play Store en l'état.
